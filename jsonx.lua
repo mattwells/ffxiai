@@ -11,6 +11,10 @@ Encoded strings are always valid UTF-8: bytes that aren't are replaced with U+FF
 
 local json = {}
 
+-- Windower's table.concat copies the growing prefix on every append.
+-- These buffers are dense arrays of strings, so Lua's original concat works.
+local concat = (_raw and _raw.table and _raw.table.concat) or table.concat
+
 local array_mt = {__jsontype = 'array'}
 local object_mt = {__jsontype = 'object'}
 
@@ -44,23 +48,23 @@ local escapes = {
 }
 
 local REPLACEMENT = '\239\191\189'
+local NON_ASCII = '[\128-\255]'
 
 -- Keeps valid UTF-8 sequences, replaces anything else with U+FFFD.
+-- A string can contain an entire tool result. Only copy spans that need repair.
 local function clean_utf8(s)
-    if not s:find('[\128-\255]') then
-        return s
-    end
-    local out, i, n = {}, 1, #s
-    while i <= n do
+    local out
+    local start, n = 1, #s
+    local i = s:find(NON_ASCII)
+    while i do
         local c = s:byte(i)
         local len
-        if c < 0x80 then len = 1
-        elseif c >= 0xC2 and c <= 0xDF then len = 2
+        if c >= 0xC2 and c <= 0xDF then len = 2
         elseif c >= 0xE0 and c <= 0xEF then len = 3
         elseif c >= 0xF0 and c <= 0xF4 then len = 4
         else len = 0 end
         local ok = len > 0 and i + len - 1 <= n
-        if ok and len > 1 then
+        if ok then
             for j = i + 1, i + len - 1 do
                 local b = s:byte(j)
                 if b < 0x80 or b > 0xBF then ok = false break end
@@ -74,14 +78,19 @@ local function clean_utf8(s)
             end
         end
         if ok then
-            out[#out + 1] = s:sub(i, i + len - 1)
             i = i + len
         else
+            out = out or {}
+            out[#out + 1] = s:sub(start, i - 1)
             out[#out + 1] = REPLACEMENT
             i = i + 1
+            start = i
         end
+        i = s:find(NON_ASCII, i)
     end
-    return table.concat(out)
+    if not out then return s end
+    out[#out + 1] = s:sub(start)
+    return concat(out)
 end
 
 local function encode_string(s)
@@ -118,7 +127,7 @@ local function encode_table(t, seen)
             parts[i] = encode_value(t[i], seen)
         end
         seen[t] = nil
-        return '[' .. table.concat(parts, ',') .. ']'
+        return '[' .. concat(parts, ',') .. ']'
     end
     local keys = {}
     for key, v in pairs(t) do
@@ -135,7 +144,7 @@ local function encode_table(t, seen)
         parts[i] = encode_string(key) .. ':' .. encode_value(v, seen)
     end
     seen[t] = nil
-    return '{' .. table.concat(parts, ',') .. '}'
+    return '{' .. concat(parts, ',') .. '}'
 end
 
 encode_value = function(v, seen)
@@ -185,7 +194,7 @@ local function decode_string(s, i)
         if not a then fail(s, i, 'unterminated string') end
         out[#out + 1] = s:sub(j, a - 1)
         if s:sub(a, a) == '"' then
-            return table.concat(out), a + 1
+            return concat(out), a + 1
         end
         local e = s:sub(a + 1, a + 1)
         local simple = ({['"'] = '"', ['\\'] = '\\', ['/'] = '/', b = '\b', f = '\f', n = '\n', r = '\r', t = '\t'})[e]
